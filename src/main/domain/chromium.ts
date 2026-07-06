@@ -12,6 +12,8 @@ export interface ChromiumLaunchPlanInput {
   profile: BrowserProfile;
   proxy: ProxyConfig | null;
   proxyAuthExtensionDir?: string;
+  // One1 合规风险识别等内置扩展目录(与代理认证扩展逗号合并进单个 --load-extension)。
+  extensionDirs?: string[];
   proxyServerOverride?: string;
   googleApiEnvironment?: NodeJS.ProcessEnv;
   kernelPolicyPath?: string;
@@ -70,14 +72,30 @@ export function buildChromiumLaunchPlan(input: ChromiumLaunchPlanInput): Chromiu
     args.push('--deny-permission-prompts');
   }
 
+  // Chromium 的 --load-extension 只能出现一次:所有内置扩展目录收集后逗号合并。
+  const extensionDirs = [...(input.extensionDirs ?? [])];
+
   if (input.proxy) {
     args.push(`--proxy-server=${input.proxyServerOverride ?? formatProxyServer(input.proxy)}`);
-    if (input.proxy.bypassList.length > 0) {
-      args.push(`--proxy-bypass-list=${input.proxy.bypassList.join(';')}`);
+    const bypassList = [...input.proxy.bypassList];
+    // 带外红线:内置扩展经 loopback 调 Local API,该本机跳必须绕过 profile 代理。
+    if (extensionDirs.length > 0) {
+      for (const loopback of ['127.0.0.1', 'localhost']) {
+        if (!bypassList.includes(loopback)) {
+          bypassList.push(loopback);
+        }
+      }
+    }
+    if (bypassList.length > 0) {
+      args.push(`--proxy-bypass-list=${bypassList.join(';')}`);
     }
     if (input.proxy.username && input.proxyAuthExtensionDir) {
-      args.push(`--load-extension=${input.proxyAuthExtensionDir}`);
+      extensionDirs.push(input.proxyAuthExtensionDir);
     }
+  }
+
+  if (extensionDirs.length > 0) {
+    args.push(`--load-extension=${extensionDirs.join(',')}`);
   }
 
   const startUrls = [...(input.startUrl ? [input.startUrl] : []), ...(input.startUrls ?? [])];

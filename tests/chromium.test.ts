@@ -63,6 +63,46 @@ describe('Chromium launch planning', () => {
     expect(JSON.stringify(plan)).not.toContain('encrypted-password');
   });
 
+  it('loads a built-in One1 extension and bypasses proxy for the loopback hop', () => {
+    const profile = createTestProfile();
+    const proxy: ProxyConfig = {
+      id: 'proxy-1',
+      scheme: 'http',
+      host: 'proxy.test',
+      port: 8080,
+      username: 'operator',
+      encryptedPassword: 'encrypted-password',
+      bypassList: [],
+      lastTestStatus: 'passed'
+    };
+    const plan = buildChromiumLaunchPlan({
+      executablePath: '/bin/chromium',
+      profile,
+      proxy,
+      proxyServerOverride: 'http://127.0.0.1:18080',
+      extensionDirs: ['/res/one1-extension'],
+      proxyAuthExtensionDir: '/tmp/proxy-auth-ext'
+    });
+    // One1 扩展与代理认证扩展共存,单个 --load-extension 逗号合并。
+    expect(plan.args).toContain('--load-extension=/res/one1-extension,/tmp/proxy-auth-ext');
+    // 带外:loopback 被加进代理绕过。
+    const bypass = plan.args.find((a) => a.startsWith('--proxy-bypass-list='));
+    expect(bypass).toBeDefined();
+    expect(bypass).toContain('127.0.0.1');
+    expect(bypass).toContain('localhost');
+  });
+
+  it('loads the One1 extension without a proxy (no bypass needed)', () => {
+    const plan = buildChromiumLaunchPlan({
+      executablePath: '/bin/chromium',
+      profile: createTestProfile(),
+      proxy: null,
+      extensionDirs: ['/res/one1-extension']
+    });
+    expect(plan.args).toContain('--load-extension=/res/one1-extension');
+    expect(plan.args.some((a) => a.startsWith('--proxy-bypass-list='))).toBe(false);
+  });
+
   it('opens the local environment check page as the first tab when provided', () => {
     const profile = createTestProfile('custom-kernel');
 
