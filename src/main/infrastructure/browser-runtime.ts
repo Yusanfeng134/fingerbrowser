@@ -1,6 +1,8 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import type { BrowserProfile, ProxyConfig } from '../../shared/types';
+import { writeOne1Extension } from '../domain/one1-extension';
 import {
   buildChromiumLaunchPlan,
   type BrowserLaunchOptions,
@@ -16,6 +18,11 @@ import { assertRuntimeChannelSupported } from '../domain/runtime-channel-policy'
 import type { ChromiumInstaller } from './chromium-installer';
 import { resolveChromiumSpawnCommand } from './chromium-spawn';
 
+export interface One1RuntimeConfig {
+  staticExtensionDir: string;
+  resolveLocalApi: () => { baseUrl: string; token: string } | null;
+}
+
 export function createBrowserController(options: {
   chromiumInstaller: ChromiumInstaller;
   kernelRuntimeManager: KernelRuntimeManager;
@@ -24,6 +31,7 @@ export function createBrowserController(options: {
   secretBox: SecretBox;
   isE2E: boolean;
   serverMode?: boolean;
+  one1?: One1RuntimeConfig;
 }): BrowserController {
   if (options.isE2E) {
     return new MockBrowserController(options.dataDir, options.localProxyManager, (value) => options.secretBox.decrypt(value));
@@ -34,7 +42,8 @@ export function createBrowserController(options: {
     options.localProxyManager,
     options.dataDir,
     options.secretBox,
-    options.serverMode ?? false
+    options.serverMode ?? false,
+    options.one1 ?? null
   );
 }
 
@@ -47,8 +56,28 @@ class ExternalChromiumController implements BrowserController {
     private readonly localProxyManager: LocalProxyManager,
     private readonly dataDir: string,
     private readonly secretBox: SecretBox,
-    private readonly serverMode: boolean
+    private readonly serverMode: boolean,
+    private readonly one1: One1RuntimeConfig | null = null
   ) {}
+
+  // One1 合规风险识别:该 profile 开启时,生成一份内置扩展(注入 loopback 配置)并返回其目录。
+  private resolveOne1ExtensionDirs(profile: BrowserProfile): string[] {
+    if (!this.one1 || profile.fingerprintPolicy.one1Detection !== 'on') {
+      return [];
+    }
+    const localApi = this.one1.resolveLocalApi();
+    if (!localApi) {
+      return [];
+    }
+    const extensionDir = writeOne1Extension({
+      extensionDir: path.join(profile.userDataDir, 'one1-extension'),
+      staticDir: this.one1.staticExtensionDir,
+      localApiBaseUrl: localApi.baseUrl,
+      token: localApi.token,
+      profileId: profile.id
+    });
+    return [extensionDir];
+  }
 
   async launch(profile: BrowserProfile, proxy: ProxyConfig | null, options: BrowserLaunchOptions = {}): Promise<BrowserLaunchResult> {
     assertRuntimeChannelSupported(profile.runtimeChannel);
@@ -82,6 +111,7 @@ class ExternalChromiumController implements BrowserController {
       profile,
       proxy,
       proxyServerOverride: localProxy ? `http://${localProxy.listenHost}:${localProxy.listenPort}` : undefined,
+      extensionDirs: this.resolveOne1ExtensionDirs(profile),
       kernelPolicyPath,
       googleApiEnvironment: options.googleApiEnvironment,
       startUrl: environmentCheckPage.url,

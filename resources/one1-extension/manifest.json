@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "One1 合规风险识别",
+  "version": "0.1.0",
+  "description": "上架前商标合规风险预警(仅识别,不驱动自动改配)。检测经本地伴随服务带外,不接触店铺网络。",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["*://*.amazon.com/*"],
+      "js": ["adapters.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

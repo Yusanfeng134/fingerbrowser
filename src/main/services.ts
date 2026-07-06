@@ -144,7 +144,15 @@ export function createApplicationServices(options: { serverMode?: boolean } = {}
     dataDir,
     secretBox,
     isE2E,
-    serverMode
+    serverMode,
+    one1: {
+      // 打包内置扩展资源目录(extraResources → resources/one1-extension)。
+      staticExtensionDir: app.isPackaged
+        ? path.join(process.resourcesPath, 'one1-extension')
+        : path.join(app.getAppPath(), 'resources', 'one1-extension'),
+      // 懒解析:launch 时才读 Local API 实际地址与 loopback token(此处仅登记闭包)。
+      resolveLocalApi: () => ({ baseUrl: localApiServer.status().baseUrl, token: localApiToken.token })
+    }
   });
   const localApiHost = resolveLocalApiHost(process.env.FINGERBROWSER_LOCAL_API_HOST);
   assertLocalApiExternalBindingToken(localApiHost, process.env.FINGERBROWSER_LOCAL_API_TOKEN);

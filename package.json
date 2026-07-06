@@ -71,6 +71,12 @@
     "asarUnpack": [
       "node_modules/better-sqlite3/**"
     ],
+    "extraResources": [
+      {
+        "from": "resources/one1-extension",
+        "to": "one1-extension"
+      }
+    ],
     "mac": {
       "category": "public.app-category.business",
       "target": [
