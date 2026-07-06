@@ -4926,6 +4926,27 @@ export function App(): JSX.Element {
                   />
                 </label>
               </div>
+              <label>
+                合规风险识别（上架前商标风险预警）
+                <select
+                  value={draft.fingerprintPolicy.one1Detection ?? 'off'}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      fingerprintPolicy: {
+                        ...draft.fingerprintPolicy,
+                        one1Detection: event.target.value === 'on' ? 'on' : 'off'
+                      }
+                    })
+                  }
+                >
+                  <option value="off">关闭</option>
+                  <option value="on">开启</option>
+                </select>
+              </label>
+              <small>
+                仅识别商品是否可能触碰他人商标、提示合规风险；不检测、不规避任何平台风控，结果仅供参考、不构成法律意见。
+              </small>
               <div className="policy-grid">
                 <span>权限默认：拒绝提示</span>
                 <span>WebRTC：禁用非代理 UDP</span>
