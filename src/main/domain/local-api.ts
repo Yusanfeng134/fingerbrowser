@@ -52,6 +52,25 @@ interface LocalApiServerOptions {
   listAuditEvents: (profileId?: string) => AuditEvent[];
   localProxyStatus: (profileId?: string) => ProxyRuntimeStatus[];
   pullWorkspace: () => SyncPullResult | Promise<SyncPullResult>;
+  // One1 合规风险识别桥:内置扩展经此 loopback 调主进程带外检测(profile 开关校验在实现方)。
+  // 可选:未注入时对应路由返回 404,便于最小依赖的测试装配。
+  detectOne1?: (payload: LocalApiOne1DetectRequest) => Promise<unknown>;
+  altNamesOne1?: (payload: LocalApiOne1AltNamesRequest) => Promise<unknown>;
+}
+
+export interface LocalApiOne1DetectRequest {
+  profileId?: string;
+  brands: string[];
+  images: string[];
+  nice?: string;
+  liveOnly?: boolean;
+}
+
+export interface LocalApiOne1AltNamesRequest {
+  profileId?: string;
+  brand: string;
+  goods?: string;
+  nice?: string;
 }
 
 export interface LocalApiServer {
@@ -187,6 +206,33 @@ export function createLocalApiServer(options: LocalApiServerOptions): LocalApiSe
       return;
     }
 
+    if (requestUrl.pathname === '/v1/one1/detect' && method === 'POST' && options.detectOne1) {
+      const body = await readJsonBody(request);
+      sendJson(response, 200, {
+        data: await options.detectOne1({
+          profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
+          brands: Array.isArray(body.brands) ? (body.brands as string[]) : [],
+          images: Array.isArray(body.images) ? (body.images as string[]) : [],
+          nice: typeof body.nice === 'string' ? body.nice : undefined,
+          liveOnly: Boolean(body.liveOnly)
+        })
+      });
+      return;
+    }
+
+    if (requestUrl.pathname === '/v1/one1/altnames' && method === 'POST' && options.altNamesOne1) {
+      const body = await readJsonBody(request);
+      sendJson(response, 200, {
+        data: await options.altNamesOne1({
+          profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
+          brand: typeof body.brand === 'string' ? body.brand : '',
+          goods: typeof body.goods === 'string' ? body.goods : undefined,
+          nice: typeof body.nice === 'string' ? body.nice : undefined
+        })
+      });
+      return;
+    }
+
     if (!['GET', 'POST'].includes(method)) {
       sendJson(response, 405, { error: { message: 'Local API 方法不支持' } });
       return;
@@ -266,6 +312,24 @@ function sanitizeMetadata(value: unknown, key = ''): unknown {
     );
   }
   return value;
+}
+
+async function readJsonBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > 1_000_000) {
+      throw new Error('Local API 请求体过大');
+    }
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) {
+    return {};
+  }
+  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+  return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
 }
 
 function isAuthorized(header: string | undefined, token: string): boolean {

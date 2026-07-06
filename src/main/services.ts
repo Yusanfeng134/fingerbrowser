@@ -32,6 +32,7 @@ import { createBrowserController } from './infrastructure/browser-runtime';
 import type { BrowserController } from './domain/chromium';
 import { LocalProxyManager } from './domain/local-proxy';
 import { createLocalApiServer, createLocalApiToken, type LocalApiServer } from './domain/local-api';
+import { createOne1DetectionService } from './domain/one1-detection-service';
 import { assertLocalApiExternalBindingToken, resolveLocalApiHost } from './domain/local-api-binding';
 import { launchProfileRuntime, stopProfileRuntime } from './domain/profile-runtime';
 import { createCloudApiService, type CloudApiService } from '../../cloud-api/src/service';
@@ -59,6 +60,11 @@ export interface ApplicationServices {
   localProxyManager: LocalProxyManager;
   localApiServer: LocalApiServer;
   browserController: BrowserController;
+}
+
+const ONE1_RISK_RANK: Record<string, number> = { none: 0, low: 1, medium: 2, high: 3 };
+function rankRisk(risk: string): number {
+  return ONE1_RISK_RANK[risk] ?? 0;
 }
 
 export function createApplicationServices(options: { serverMode?: boolean } = {}): ApplicationServices {
@@ -144,6 +150,11 @@ export function createApplicationServices(options: { serverMode?: boolean } = {}
   assertLocalApiExternalBindingToken(localApiHost, process.env.FINGERBROWSER_LOCAL_API_TOKEN);
   const localApiToken = resolveLocalApiToken(dataDir);
   const localApiPort = normalizeLocalApiPort(process.env.FINGERBROWSER_LOCAL_API_PORT, isE2E);
+  // One1 合规风险识别:主进程带外检测服务。凭证只从 env 取(不下发扩展/不硬编码),base 缺省走 One1 域。
+  const one1DetectionService = createOne1DetectionService({
+    baseUrl: process.env.FINGERBROWSER_ONE1_BASE_URL ?? 'https://dashboard.yusanfeng.com',
+    getToken: () => process.env.FINGERBROWSER_ONE1_TOKEN ?? ''
+  });
   const localApiServer = createLocalApiServer({
     host: localApiHost,
     port: localApiPort,
@@ -177,6 +188,36 @@ export function createApplicationServices(options: { serverMode?: boolean } = {}
     pullWorkspace: () => {
       userService.requireAuthenticated();
       return syncService.pullWorkspace();
+    },
+    detectOne1: async (payload) => {
+      userService.requireAuthenticated();
+      // profile 开关校验:未开 → 不检测,扩展据此不渲染浮层(仅识别,绝不驱动自动改配)。
+      const profile = payload.profileId ? profileService.getProfile(payload.profileId) : null;
+      if (!profile || profile.fingerprintPolicy.one1Detection !== 'on') {
+        return { enabled: false };
+      }
+      const result = await one1DetectionService.detect({
+        brands: payload.brands,
+        images: payload.images,
+        nice: payload.nice,
+        liveOnly: payload.liveOnly
+      });
+      // 合规留痕(脱敏:只记条数与最高风险,不记品牌明文/凭证)。
+      const topRisk = result.brands.reduce<string>((acc, b) => (rankRisk(b.risk) > rankRisk(acc) ? b.risk : acc), 'none');
+      profileService.recordAudit(profile.id, 'ONE1_DETECT_RUN', {
+        brandCount: result.brands.length,
+        imageCount: result.images.length,
+        topRisk
+      });
+      return { enabled: true, ...result };
+    },
+    altNamesOne1: async (payload) => {
+      userService.requireAuthenticated();
+      const profile = payload.profileId ? profileService.getProfile(payload.profileId) : null;
+      if (!profile || profile.fingerprintPolicy.one1Detection !== 'on') {
+        return { enabled: false };
+      }
+      return { enabled: true, ...(await one1DetectionService.altNames({ brand: payload.brand, goods: payload.goods, nice: payload.nice })) };
     }
   });
 

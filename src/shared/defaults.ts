@@ -10,5 +10,6 @@ export const DEFAULT_FINGERPRINT_POLICY: FingerprintPolicy = {
     height: 900
   },
   permissionDefaults: 'deny',
-  webrtcIpPolicy: 'disable_non_proxied_udp'
+  webrtcIpPolicy: 'disable_non_proxied_udp',
+  one1Detection: 'off'
 };

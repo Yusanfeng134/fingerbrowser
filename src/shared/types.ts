@@ -80,6 +80,7 @@ export type AuditAction =
   | 'SECURITY_LAB_OPENED'
   | 'FEEDBACK_PACKAGED'
   | 'UPDATE_CHECKED'
+  | 'ONE1_DETECT_RUN'
   | 'ERROR_RECORDED';
 
 export interface LicensePlan {
@@ -134,6 +135,8 @@ export interface FingerprintPolicy {
   };
   permissionDefaults: PermissionDefault;
   webrtcIpPolicy: WebRtcIpPolicy;
+  // One1 商标合规风险识别:该环境是否开启上架前风险预警(仅识别,不驱动任何自动改配)。
+  one1Detection?: 'off' | 'on';
 }
 
 export interface ProxyConfig {
