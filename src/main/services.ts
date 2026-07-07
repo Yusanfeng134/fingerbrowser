@@ -158,9 +158,9 @@ export function createApplicationServices(options: { serverMode?: boolean } = {}
   assertLocalApiExternalBindingToken(localApiHost, process.env.FINGERBROWSER_LOCAL_API_TOKEN);
   const localApiToken = resolveLocalApiToken(dataDir);
   const localApiPort = normalizeLocalApiPort(process.env.FINGERBROWSER_LOCAL_API_PORT, isE2E);
-  // One1 合规风险识别:主进程带外检测服务。凭证只从 env 取(不下发扩展/不硬编码),base 缺省走 One1 域。
+  // One1 合规风险识别:主进程带外检测服务(接 One1 开放平台 /v1)。凭证只从 env 取(不下发扩展/不硬编码)。
   const one1DetectionService = createOne1DetectionService({
-    baseUrl: process.env.FINGERBROWSER_ONE1_BASE_URL ?? 'https://dashboard.yusanfeng.com',
+    baseUrl: process.env.FINGERBROWSER_ONE1_BASE_URL ?? 'https://trademark.radarsea.com',
     getToken: () => process.env.FINGERBROWSER_ONE1_TOKEN ?? ''
   });
   const localApiServer = createLocalApiServer({
@@ -204,12 +204,18 @@ export function createApplicationServices(options: { serverMode?: boolean } = {}
       if (!profile || profile.fingerprintPolicy.one1Detection !== 'on') {
         return { enabled: false };
       }
-      const result = await one1DetectionService.detect({
-        brands: payload.brands,
-        images: payload.images,
-        nice: payload.nice,
-        liveOnly: payload.liveOnly
-      });
+      let result;
+      try {
+        result = await one1DetectionService.detect({
+          brands: payload.brands,
+          images: payload.images,
+          nice: payload.nice,
+          liveOnly: payload.liveOnly
+        });
+      } catch (error) {
+        // /v1 错误码(invalid_key/forbidden_entitlement/quota_exceeded/未配置凭证)优雅回传,前端浮层据此提示。
+        return { enabled: true, error: error instanceof Error ? error.message : 'detect_failed', brands: [], images: [] };
+      }
       // 合规留痕(脱敏:只记条数与最高风险,不记品牌明文/凭证)。
       const topRisk = result.brands.reduce<string>((acc, b) => (rankRisk(b.risk) > rankRisk(acc) ? b.risk : acc), 'none');
       profileService.recordAudit(profile.id, 'ONE1_DETECT_RUN', {

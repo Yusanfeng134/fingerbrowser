@@ -1,7 +1,9 @@
-// One1 商标合规风险识别 · 主进程带外检测服务。
+// One1 商标合规风险识别 · 主进程带外检测服务(接 One1 开放平台 /v1)。
 // 定位:合规风险预警(识别商品是否可能触碰他人商标),非平台规避/反风控。仅返回风险信息,不驱动任何自动改配。
-// 带外:主进程走系统网络直连 One1 后端,与各 profile 代理链路解耦;One1 凭证只在主进程(经 getToken),不下发扩展。
-// 由 one1-detect-browser 的 Python 伴随进程逻辑平移(缓存 + 未命中上送 + altnames)。
+// 带外:主进程走系统网络直连 One1 /v1,与各 profile 代理链路解耦;One1 凭证只在主进程(经 getToken),不下发扩展。
+// 平台:https://trademark.radarsea.com,鉴权 Authorization: Bearer one1_live_*。
+//   brands → POST /v1/advice(权重3,Pro+);images → POST /v1/image-search(权重5,Pro+)。
+//   注:/v1 无「更安全备选名」端点,altNames 返回 unsupported(优雅降级)。
 
 export type One1RiskLevel = 'none' | 'low' | 'medium' | 'high';
 
@@ -41,6 +43,7 @@ export interface One1AltName {
 export interface One1AltNamesResult {
   alternatives: One1AltName[];
   disclaimer: string;
+  unsupported?: boolean;
 }
 
 export interface One1DetectionService {
@@ -50,7 +53,7 @@ export interface One1DetectionService {
 
 interface CreateOne1DetectionServiceOptions {
   baseUrl: string;
-  // 从 SecretBox 解出的 One1 API key;每次取用,永不落日志/不下发扩展。
+  // 从 SecretBox/env 取的 One1 API key(one1_live_*);每次取用,永不落日志/不下发扩展。
   getToken: () => string;
   fetchImpl?: typeof fetch;
   cacheTtlMs?: number;
@@ -61,28 +64,23 @@ const MAX_BRANDS = 20;
 const MAX_IMAGES = 8;
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 
-interface BatchBrand {
-  brand: string;
-  advice?: { tier?: string };
-  tro?: boolean;
-  count?: number;
-}
-interface BatchImage {
-  idx: number;
-  count?: number;
-  error?: string;
-}
-interface BatchResponse {
-  brands?: BatchBrand[];
-  images?: BatchImage[];
+interface AdviceResponse {
+  advice: {
+    tier?: string;
+    signals?: { tro_hit?: boolean; conflict_count?: number };
+  } | null;
 }
 
-// 风险归一化:TRO 命中即高危;否则按决策档位。仅识别,不做任何规避。
+interface ImageSearchResponse {
+  count?: number;
+}
+
+// 风险归一化:TRO 命中即高危;否则按决策档位(规避/谨慎/可上)。仅识别,不做任何规避。
 export function normalizeRisk(tier: string, tro: boolean): One1RiskLevel {
   if (tro) return 'high';
   if (/规避|高/.test(tier)) return 'high';
   if (/谨慎|中/.test(tier)) return 'medium';
-  if (/放行|低/.test(tier)) return 'low';
+  if (/可上|放行|低/.test(tier)) return 'low';
   return 'none';
 }
 
@@ -94,7 +92,7 @@ export function createOne1DetectionService(
   const now = options.now ?? (() => Date.now());
   const base = options.baseUrl.replace(/\/+$/, '');
   const brandCache = new Map<string, { at: number; value: One1BrandRisk }>();
-  const imageCache = new Map<string, { at: number; value: One1ImageRisk }>();
+  const imageCache = new Map<string, { at: number; value: { count: number } }>();
 
   function cacheGet<T>(store: Map<string, { at: number; value: T }>, key: string): T | null {
     const hit = store.get(key);
@@ -111,95 +109,96 @@ export function createOne1DetectionService(
     if (!token) throw new Error('One1 未配置凭证(getToken 为空)');
     const res = await fetchImpl(`${base}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': token },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`One1 ${path} HTTP ${res.status}`);
+    if (!res.ok) {
+      // /v1 统一错误体 { error: { code, message } };抛出 code 供上层区分(invalid_key/forbidden_entitlement/quota_exceeded)。
+      let code = `http_${res.status}`;
+      try {
+        const parsed = (await res.json()) as { error?: { code?: string } };
+        if (parsed.error?.code) code = parsed.error.code;
+      } catch {
+        // 忽略解析失败,回落 http_<status>
+      }
+      throw new Error(code);
+    }
     return (await res.json()) as T;
+  }
+
+  async function fetchBrand(brand: string, nice: string, live: boolean): Promise<One1BrandRisk> {
+    const data = await postJson<AdviceResponse>('/v1/advice', {
+      q: brand,
+      ...(nice ? { nice } : {}),
+      live: live ? '1' : '0',
+    });
+    const advice = data.advice;
+    if (!advice) {
+      return { brand, tier: '', risk: 'none', tro: false, count: 0 };
+    }
+    const tier = advice.tier ?? '';
+    const tro = Boolean(advice.signals?.tro_hit);
+    return { brand, tier, risk: normalizeRisk(tier, tro), tro, count: advice.signals?.conflict_count ?? 0 };
+  }
+
+  async function fetchImage(image: string, nice: string, live: boolean): Promise<{ count: number }> {
+    const target = String(image).startsWith('http') ? { url: image } : { image_b64: image };
+    const data = await postJson<ImageSearchResponse>('/v1/image-search', {
+      ...target,
+      ...(nice ? { nice } : {}),
+      live: live ? '1' : '0',
+    });
+    return { count: data.count ?? 0 };
   }
 
   return {
     async detect(input: One1DetectInput): Promise<One1DetectResult> {
       const nice = input.nice ?? '';
-      const liveOnly = Boolean(input.liveOnly);
+      const live = Boolean(input.liveOnly);
+      const liveKey = live ? '1' : '0';
       const brands = input.brands.map((b) => b.trim()).filter(Boolean).slice(0, MAX_BRANDS);
       const images = input.images.filter(Boolean).slice(0, MAX_IMAGES);
-      const bKey = (b: string): string => `${b.toLowerCase()}|${nice}|${liveOnly ? 1 : 0}`;
-      const iKey = (img: string): string => `${img}|${nice}|${liveOnly ? 1 : 0}`;
+      let cachedBrands = 0;
+      let cachedImages = 0;
 
-      const brandOut: Array<One1BrandRisk | null> = brands.map((b) => cacheGet(brandCache, bKey(b)));
-      const imageOut: Array<One1ImageRisk | null> = images.map((img) => cacheGet(imageCache, iKey(img)));
-      const missBrands: string[] = [];
-      const missBrandIdx: number[] = [];
-      brands.forEach((b, i) => {
-        if (brandOut[i] === null) {
-          missBrands.push(b);
-          missBrandIdx.push(i);
-        }
-      });
-      const missImages: string[] = [];
-      const missImageIdx: number[] = [];
-      images.forEach((img, i) => {
-        if (imageOut[i] === null) {
-          missImages.push(img);
-          missImageIdx.push(i);
-        }
-      });
+      const brandResults = await Promise.all(
+        brands.map(async (brand) => {
+          const key = `${brand.toLowerCase()}|${nice}|${liveKey}`;
+          const hit = cacheGet(brandCache, key);
+          if (hit) {
+            cachedBrands += 1;
+            return hit;
+          }
+          const value = await fetchBrand(brand, nice, live);
+          brandCache.set(key, { at: now(), value });
+          return value;
+        }),
+      );
 
-      if (missBrands.length > 0 || missImages.length > 0) {
-        const resp = await postJson<BatchResponse>('/api/detect/batch', {
-          brands: missBrands,
-          images: missImages,
-          nice,
-          live_only: liveOnly,
-        });
-        (resp.brands ?? []).forEach((item, j) => {
-          if (j >= missBrandIdx.length) return;
-          const oi = missBrandIdx[j];
-          const tier = item.advice?.tier ?? '';
-          const tro = Boolean(item.tro);
-          const value: One1BrandRisk = {
-            brand: brands[oi],
-            tier,
-            risk: normalizeRisk(tier, tro),
-            tro,
-            count: item.count ?? 0,
-          };
-          brandOut[oi] = value;
-          brandCache.set(bKey(brands[oi]), { at: now(), value });
-        });
-        (resp.images ?? []).forEach((item) => {
-          if (typeof item.idx !== 'number' || item.idx < 0 || item.idx >= missImageIdx.length) return;
-          const oi = missImageIdx[item.idx];
-          const value: One1ImageRisk = { idx: oi, count: item.count ?? 0, error: item.error };
-          imageOut[oi] = value;
-          imageCache.set(iKey(images[oi]), { at: now(), value });
-        });
-      }
+      const imageResults = await Promise.all(
+        images.map(async (image, idx) => {
+          const key = `${image}|${nice}|${liveKey}`;
+          const hit = cacheGet(imageCache, key);
+          if (hit) {
+            cachedImages += 1;
+            return { idx, count: hit.count };
+          }
+          const value = await fetchImage(image, nice, live);
+          imageCache.set(key, { at: now(), value });
+          return { idx, count: value.count };
+        }),
+      );
 
       return {
-        brands: brandOut.filter((b): b is One1BrandRisk => b !== null),
-        images: imageOut.filter((i): i is One1ImageRisk => i !== null),
-        cached: {
-          brands: brands.length - missBrands.length,
-          images: images.length - missImages.length,
-        },
+        brands: brandResults,
+        images: imageResults,
+        cached: { brands: cachedBrands, images: cachedImages },
       };
     },
 
-    async altNames(input): Promise<One1AltNamesResult> {
-      const data = await postJson<{ alternatives?: One1AltName[]; disclaimer?: string }>(
-        '/api/ai/altnames',
-        { brand: input.brand, goods: input.goods ?? '', nice: input.nice ?? '' },
-      );
-      return {
-        alternatives: (data.alternatives ?? []).map((a) => ({
-          name: String(a.name ?? ''),
-          conflicts: a.conflicts ?? null,
-          rationale: String(a.rationale ?? ''),
-        })),
-        disclaimer: data.disclaimer ?? '',
-      };
+    // One1 /v1 平台暂无「更安全备选名」端点;优雅降级(前端据此不渲染备选名)。
+    async altNames(): Promise<One1AltNamesResult> {
+      return { alternatives: [], disclaimer: '', unsupported: true };
     },
   };
 }

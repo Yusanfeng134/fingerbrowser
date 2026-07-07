@@ -17,8 +17,14 @@ async function callLocalApi(path, payload) {
   } catch (e) { return { ok: false, error: String(e) }; }
 }
 
+var ERR_TEXT = {
+  forbidden_entitlement: '该能力需升级套餐（Pro/Enterprise）',
+  quota_exceeded: '本月配额已用尽，下月自动恢复',
+  invalid_key: 'API Key 无效，请检查配置'
+};
 function mapDetect(data) {
   if (!data || data.enabled === false) return { ok: false, error: '该环境未开启合规风险识别' };
+  if (data.error) return { ok: false, error: ERR_TEXT[data.error] || ('检测失败：' + data.error) };
   return {
     ok: true,
     brands: (data.brands || []).map(function (b) {
@@ -37,7 +43,9 @@ chrome.runtime.onMessage.addListener(function (req, sender, sendResponse) {
   }
   if (req.type === 'one1-altnames') {
     callLocalApi('/v1/one1/altnames', { brand: req.brand, goods: req.goods, nice: req.nice }).then(function (d) {
-      sendResponse(d && d.enabled !== false ? { ok: true, alternatives: d.alternatives || [], disclaimer: d.disclaimer || '' } : { ok: false, error: '未开启' });
+      if (!d || d.enabled === false) { sendResponse({ ok: false, error: '未开启' }); return; }
+      if (d.unsupported) { sendResponse({ ok: false, error: '当前平台暂不支持备选名生成' }); return; }
+      sendResponse({ ok: true, alternatives: d.alternatives || [], disclaimer: d.disclaimer || '' });
     });
     return true;
   }
